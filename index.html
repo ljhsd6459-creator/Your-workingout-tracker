@@ -151,6 +151,14 @@
   .rirPopClose{position:absolute;top:9px;right:12px;font-size:18px;color:var(--muted);cursor:pointer;background:none;border:none;line-height:1;padding:0;}
   .rirPopProgress{height:3px;border-radius:2px;background:var(--border);margin-top:10px;overflow:hidden;}
   .rirPopProgressBar{height:100%;background:var(--accent);border-radius:2px;transition:width linear;}
+  .autoOrderBar{display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:10px;}
+  .autoOrderBar button{padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--card2); color:var(--text); font-size:12.5px; font-weight:600; cursor:pointer;}
+  .autoOrderBar .aoStatus{font-size:11.5px; color:var(--muted);}
+  .orderReason{font-size:11.5px; color:var(--accent); margin:2px 0 5px; line-height:1.45; background:rgba(90,209,201,.08); border-radius:6px; padding:4px 8px;}
+  .condPeriodRow{display:flex; gap:6px; margin-bottom:8px;}
+  .modal .condPeriodRow button{flex:1; margin:0; padding:6px 0; width:auto; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--muted); font-size:12.5px; font-weight:700; cursor:pointer;}
+  .modal .condPeriodRow button.active{background:var(--accent); color:#06201e; border-color:var(--accent);}
+  .condGraphStats{font-size:11.5px; color:var(--muted); margin-top:4px; text-align:center;}
   .counterHint{
     background:rgba(90,209,201,.12); border:1px solid var(--accent,#5ad1c9); color:var(--accent,#5ad1c9);
     border-radius:10px; padding:9px 12px; font-size:13px; font-weight:600; text-align:center; margin-bottom:10px;
@@ -647,8 +655,14 @@
     <h4 id="condTrackerTitleEl">📊 오늘 상태 기록</h4>
     <div id="condTrackerEntries"></div>
     <div class="condTrackerGraphWrap">
-      <div class="condTrackerGraphTitle" id="condTrackerGraphTitleEl">최근 14일 컨디션</div>
-      <svg id="condTrackerGraph" width="100%" height="75" style="display:block;"></svg>
+      <div class="condTrackerGraphTitle" id="condTrackerGraphTitleEl">최근 7일 컨디션</div>
+      <div class="condPeriodRow">
+        <button class="healthTrendPeriodBtn active" id="condPeriodWeek"  onclick="setCondGraphPeriod('week')">주</button>
+        <button class="healthTrendPeriodBtn"        id="condPeriodMonth" onclick="setCondGraphPeriod('month')">월</button>
+        <button class="healthTrendPeriodBtn"        id="condPeriodYear"  onclick="setCondGraphPeriod('year')">년</button>
+      </div>
+      <svg id="condTrackerGraph" width="100%" height="130" style="display:block;"></svg>
+      <div class="condGraphStats" id="condGraphStats"></div>
     </div>
     <div class="condTrackerDivider" id="condTrackerDividerEl">+ 지금 상태 기록</div>
     <div class="vitalsGrid" id="trackerVitalsGrid"></div>
@@ -2108,6 +2122,352 @@ function autoSaveExHistory(id, st){
   return `<div class="prevSessionHint">📋 ${msg}${noteHtml}</div>`;
 }
 
+
+/* ===================== 운동 순서 자동 배치 (규칙 엔진 + 선택적 Claude AI) ===================== */
+const STORAGE_KEY_AUTO_ORDER = "wt_auto_order_v1"; // {date,sig,ids,manual,info}
+const STORAGE_KEY_AI_KEY = "wt_ai_key_v1";         // 사용자 API 키 — 이 기기 localStorage에만 저장. BACKUP_KEYS(Gist/내보내기)에 넣지 않음!
+const STORAGE_KEY_EX_CLASS = "wt_ex_class_v1";     // 내가 직접 지정한 운동 분류 {정규화된이름: 분류} — 백업에 포함
+const SHOW_AI_BUTTON = false;                      // API 키를 쓸 때만 true (무료 모드: false)
+const AI_ORDER_MODEL = "claude-haiku-5-5";         // 모델을 바꾸고 싶으면 여기만 수정
+let _aiBusy = false;
+
+function _norm(x){ return String(x||"").toLowerCase().replace(/[\s\-_·.,:;()\[\]\/'"]+/g,""); }
+const OX = {
+  rehab: /재활|마사지볼|폼롤러|폼롤링|밴딩|한발서기|균형|밸런스|활성화|스트레칭|모빌리티|워밍업|웜업|준비운동|rehab|prehab|massageball|lacrosseball|foamroll|mobility|stretch|activation|balance|warmup|singlelegstand|onelegstand/,
+  core: /플랭크|크런치|레그홀드|레그레이즈|행잉|복근|윗몸|싯업|코어|롤아웃|러시안트위스트|plank|crunch|leghold|legraise|hanging|situp|rollout|russiantwist|abwheel|core/,
+  hinge2: /루마니안|rdl|스티프|stiffleg|원레그데드|singlelegdead|킥스탠드|굿모닝|romanian|goodmorning/,
+  dead: /데드리프트|랙풀|deadlift|rackpull/,
+  squatAlt: /고블릿|goblet|불가리안|bulgarian|브이스쿼트|vsquat|스미스|smith|핵스쿼트|hack|스플릿|split|싱글|원레그|pistol|머신|machine|박스|box/,
+  squat: /스쿼트|squat/,
+  lunge: /런지|lunge|레그프레스|legpress|힙쓰러스트|hipthrust|스텝업|stepup/,
+  benchAlt: /덤벨|dumbbell|머신|machine|스미스|smith|케이블|cable/,
+  bench: /벤치프레스|benchpress|벤치/,
+  incline: /인클라인|incline/,
+  ohp: /ohp|오버헤드프레스|overheadpress|militarypress|밀리터리/,
+  ohpAlt: /덤벨|dumbbell|스미스|smith|머신|machine|케이블|cable/,
+  barbellRow: /티바로우|tbar|바벨로우|barbellrow|펜들레이|pendlay|bentoverrow|벤트오버/,
+  pullup: /풀업|친업|턱걸이|pullup|chinup/,
+  preex: /선피로|preexhaust|프리익조스트|프리이그조스트/,
+  iso: /플라이|fly|레이즈|raise|컬|curl|익스텐션|extension|킥백|kickback|슈러그|shrug|크로스오버|crossover|이너타이|아웃타이|adductor|abductor|풀오버|pullover|스트레이트암|straightarm|프레스다운|pressdown|pushdown|푸쉬다운|푸시다운|페이스풀|facepull|카프|calf|트라이셉스|triceps|이두|삼두|bicep/,
+  comp: /로우|row|풀다운|pulldown|프레스|press|딥스|dips|푸쉬업|푸시업|pushup|하이퍼|hyperext|프론트프레스/,
+  tipRehab: /재활|rehab|스트레칭|mobility|활성화|warm-?up|워밍업/,
+  tipCore: /복근|코어|\bcore\b|\babs\b/,
+  tipComp: /다관절|compound|multi-?joint/,
+  tipIso: /단관절|isolation|고립/
+};
+const ISO_PRI = {"가슴":40,"등":41,"어깨":42,"하체":43,"팔":45};
+const COMP_PRI = {"하체":29,"가슴":31,"등":32,"어깨":33};
+
+function classifyExercise(name, tip, cat){
+  const n = _norm(name), tp = _norm(tip);
+  const R = (code, slot, pri, src)=>({code, slot, pri, src: src||"name"});
+  if(OX.rehab.test(n)) return R("rehab",0,0);
+  if(OX.core.test(n)) return R("core",5,90);
+  if(OX.hinge2.test(n)) return R("hinge",3,28);
+  if(OX.dead.test(n)) return R("main_dead",2,10);
+  if(OX.squat.test(n)) return OX.squatAlt.test(n) ? R("comp",3,29) : R("main_squat",2,12);
+  if(OX.lunge.test(n)) return R("comp",3,29);
+  if(OX.bench.test(n)) return OX.benchAlt.test(n) ? R("comp",3,31) : R("main_bench",2, OX.incline.test(n)?15:14);
+  if(OX.ohp.test(n)) return OX.ohpAlt.test(n) ? R("comp",3,33) : R("main_ohp",2,16);
+  if(OX.barbellRow.test(n)) return R("main_row",2,18);
+  if(OX.pullup.test(n)) return R("main_pull",2,19);
+  if(OX.preex.test(tp)) return R("preex",1,5,"tip");
+  if(OX.iso.test(n)) return R("iso",4, ISO_PRI[cat]||44);
+  if(OX.comp.test(n)) return R("comp",3, COMP_PRI[cat]||32);
+  // 이름만으로 모를 때 → 설명(tip)으로 추정
+  if(OX.tipRehab.test(tp)) return R("rehab",0,0,"tip");
+  if(OX.tipCore.test(tp)) return R("core",5,90,"tip");
+  if(OX.tipComp.test(tp)) return R("comp",3, COMP_PRI[cat]||32,"tip");
+  if(OX.tipIso.test(tp)) return R("iso",4, ISO_PRI[cat]||44,"tip");
+  if(cat==="컨디셔닝") return R("cond",0,1,"cat");
+  return R("unknown",4,50,"none");
+}
+const ORDER_REASONS = {
+  ko:{
+    rehab:"재활·활성화·가동성 운동 → 본 운동 전에 몸을 깨우는 준비 단계",
+    preex:"설명에 ‘선피로’ 언급 → 메인 운동 전에 타겟 근육을 먼저 자극",
+    main_dead:"데드리프트·랙풀 → 전신 피로가 가장 큰 최고 부하 운동이라 컨디션 좋을 때 가장 먼저",
+    main_squat:"스쿼트 → 하체 대근육 중심의 고중량 복합 운동이라 초반에 배치",
+    main_bench:"벤치프레스 계열 → 가슴 메인 복합 운동, 힘이 남아 있을 때",
+    main_ohp:"오버헤드 프레스 → 어깨 메인 복합 운동, 고립 운동 전에",
+    main_row:"바벨 로우 → 등 메인 복합 운동, 허리 고정이 필요해 피로 전에",
+    main_pull:"풀업 → 체중을 쓰는 등 복합 운동, 팔 피로 전에",
+    hinge:"힌지 계열(RDL 등) → 후면사슬 보조 복합 운동, 메인 리프트 뒤",
+    comp:"머신·케이블·덤벨 복합 운동 → 메인 리프트 다음에 안정적으로 볼륨 확보",
+    iso:"단관절 고립 운동 → 복합 운동 후 타겟 근육 마무리",
+    core:"코어·복근 → 메인 운동 전 소모를 막기 위해 마지막",
+    cond:"컨디셔닝 운동(내용 불명확) → 준비 단계로 앞쪽에 배치",
+    unknown:"이름·설명만으론 분류가 불명확 → 보조 운동으로 보고 중반 배치"
+  },
+  en:{
+    rehab:"Rehab/mobility/activation → prep the body before the main work",
+    preex:"Notes mention pre-exhaust → fatigue the target muscle before the main lifts",
+    main_dead:"Deadlift/rack pull → most taxing lift, do it first while fresh",
+    main_squat:"Squat → heavy lower-body compound, early in the session",
+    main_bench:"Bench press variation → main chest compound while strength is high",
+    main_ohp:"Overhead press → main shoulder compound, before isolation work",
+    main_row:"Barbell row → main back compound, needs a stable trunk so before fatigue",
+    main_pull:"Pull-up → bodyweight back compound, before arms get tired",
+    hinge:"Hinge variation (RDL etc.) → secondary posterior-chain compound, after main lifts",
+    comp:"Machine/cable/dumbbell compound → after main lifts to build volume safely",
+    iso:"Single-joint isolation → finish the target muscle after compounds",
+    core:"Core/abs → last, so it doesn't pre-fatigue the main lifts",
+    cond:"Conditioning item (unclear) → placed early as prep",
+    unknown:"Can't classify from name/notes → treated as accessory, mid-session"
+  }
+};
+function _exInfoText(id){
+  const st = todayState[id]; if(!st) return {name:"",tip:"",cat:""};
+  const ex = findExerciseById(st.cat, id);
+  let name = ex ? ex.name : st.name, tip = ex ? (ex.tip||"") : "";
+  const en = (typeof EN_EX!=="undefined") ? EN_EX[id] : null;
+  if(en && ex && !ex.custom && !(typeof overriddenIds!=="undefined" && overriddenIds.has(id))){ name += " " + en.name; tip += " " + en.tip; }
+  return {name, tip, cat: st.cat};
+}
+const EX_CHOICES = [
+  {k:"rehab", ko:"준비·재활", en:"Warm-up / rehab"},
+  {k:"preex", ko:"선피로", en:"Pre-exhaust"},
+  {k:"main",  ko:"메인 (고중량 복합)", en:"Main compound"},
+  {k:"comp",  ko:"보조 복합", en:"Secondary compound"},
+  {k:"iso",   ko:"고립", en:"Isolation"},
+  {k:"core",  ko:"코어·마무리", en:"Core / finisher"}
+];
+function loadExClass(){ try{ const m=JSON.parse(localStorage.getItem(STORAGE_KEY_EX_CLASS)||"{}"); return (m&&typeof m==="object")?m:{}; }catch(e){ return {}; } }
+function userClass(choice, cat){
+  const map = {
+    rehab:{slot:0,pri:0}, preex:{slot:1,pri:5}, main:{slot:2,pri:20},
+    comp:{slot:3,pri:COMP_PRI[cat]||32}, iso:{slot:4,pri:ISO_PRI[cat]||44}, core:{slot:5,pri:90}
+  }[choice];
+  return map ? {code:choice, slot:map.slot, pri:map.pri, src:"user"} : null;
+}
+function _bigrams(x){ const a=new Set(); if(x.length<2){ a.add(x); return a; } for(let i=0;i<x.length-1;i++) a.add(x.slice(i,i+2)); return a; }
+function _dice(a,b){ if(!a.size||!b.size) return 0; let c=0; a.forEach(v=>{ if(b.has(v)) c++; }); return 2*c/(a.size+b.size); }
+let _builtinClsCache = null;
+function similarClass(key, cat){
+  if(!_builtinClsCache){
+    _builtinClsCache = [];
+    Object.keys(exercisesData).forEach(c=>exercisesData[c].forEach(e=>{
+      if(e.custom) return;
+      const x = classifyExercise(e.name, e.tip, c);
+      if(x.code!=="unknown" && !(x.code==="cond" && x.src==="cat")) _builtinClsCache.push({name:e.name, key:_norm(e.name), cls:x});
+    }));
+  }
+  const cands = _builtinClsCache.slice();
+  const L = loadExClass();
+  Object.keys(L).forEach(k=>{ const u=userClass(L[k],cat); if(u) cands.push({name:k, key:k, cls:u}); });
+  const kb = _bigrams(key); let best=null, bs=0;
+  cands.forEach(c=>{ const d=_dice(kb,_bigrams(c.key)); if(d>bs){ bs=d; best=c; } });
+  if(best && bs>=0.6) return Object.assign({}, best.cls, {src:"similar", like:best.name});
+  return null;
+}
+// 분류 순서: ① 내가 지정한 것(학습) → ② 이름 규칙 → ③ 설명 규칙 → ④ 비슷한 이름 → ⑤ 불명확(눌러서 지정)
+function classifyById(id){
+  const x = _exInfoText(id); const st = todayState[id]; const ex = findExerciseById(st.cat, id);
+  const key = _norm(ex ? ex.name : st.name);
+  const L = loadExClass()[key];
+  if(L){ const u = userClass(L, x.cat); if(u) return u; }
+  const base = classifyExercise(x.name, x.tip, x.cat);
+  if(base.code==="unknown" || (base.code==="cond" && base.src==="cat")){
+    const sim = similarClass(key, x.cat); if(sim) return sim;
+  }
+  return base;
+}
+function pickExClass(id){
+  const st = todayState[id]; if(!st) return;
+  const ko = currentLang==="ko";
+  const ex = findExerciseById(st.cat, id);
+  const nm = ex ? ex.name : st.name;
+  const key = _norm(nm);
+  const old = document.getElementById("exClassPicker"); if(old) old.remove();
+  const ov = document.createElement("div");
+  ov.id = "exClassPicker";
+  ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
+  const box = document.createElement("div");
+  box.style.cssText = "background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;width:100%;max-width:320px;";
+  const cur = loadExClass()[key];
+  box.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">${nm.replace(/</g,"&lt;")}</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">${ko?"이 운동은 어떤 종류인가요? 한 번 고르면 기억해서 다음부터 자동으로 그 자리에 놓여요.":"What kind of exercise is this? It will be remembered for next time."}</div>`;
+  const mk = (label, active, fn)=>{
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.style.cssText = `display:block;width:100%;margin:0 0 6px;padding:10px;border-radius:8px;border:1px solid ${active?"var(--accent)":"var(--border)"};background:${active?"var(--accent)":"var(--card2)"};color:${active?"#06201e":"var(--text)"};font-size:14px;font-weight:600;cursor:pointer;`;
+    b.onclick = fn; box.appendChild(b);
+  };
+  EX_CHOICES.forEach(c=>mk(ko?c.ko:c.en, cur===c.k, ()=>{ applyExClass(id,key,c.k); ov.remove(); }));
+  if(cur) mk(ko?"↩ 지정 해제 (자동 판단)":"↩ Clear (auto)", false, ()=>{ applyExClass(id,key,null); ov.remove(); });
+  mk(ko?"닫기":"Close", false, ()=>ov.remove());
+  ov.appendChild(box); ov.onclick = e=>{ if(e.target===ov) ov.remove(); };
+  document.body.appendChild(ov);
+}
+function applyExClass(id,key,choice){
+  const m = loadExClass();
+  if(choice) m[key]=choice; else delete m[key];
+  try{ localStorage.setItem(STORAGE_KEY_EX_CLASS, JSON.stringify(m)); }catch(e){}
+  const meta = loadAutoMeta();
+  const info = classifyById(id);
+  if(!meta.info) meta.info = {};
+  meta.info[id] = info;
+  if(!meta.manual){ saveAutoMeta(meta); runAutoOrder(true); }
+  else {
+    // 직접 바꾼 순서는 존중: 이 운동만 알맞은 자리로 옮김
+    const ids = getOrderedCheckedIds().filter(x=>x!==id);
+    let pos = ids.findIndex(o=>(meta.info[o]||classifyById(o)).slot > info.slot);
+    if(pos<0) pos = ids.length;
+    ids.splice(pos,0,id);
+    localStorage.setItem(STORAGE_KEY_COUNTER_ORDER, JSON.stringify(ids));
+    saveAutoMeta(meta);
+  }
+  renderCounter();
+  showToast(currentLang==="ko" ? "저장했어요 · 다음부터 자동 적용" : "Saved · applied from now on");
+}
+
+function loadAutoMeta(){
+  try{ const m = JSON.parse(localStorage.getItem(STORAGE_KEY_AUTO_ORDER)||"null"); if(m && typeof m==="object") return m; }catch(e){}
+  return {date:"",sig:"",ids:[],manual:false,info:{}};
+}
+function saveAutoMeta(m){ try{ localStorage.setItem(STORAGE_KEY_AUTO_ORDER, JSON.stringify(m)); }catch(e){} }
+function markManualOrder(){ const m=loadAutoMeta(); m.manual=true; saveAutoMeta(m); }
+
+function getOrderedCheckedIds(){
+  const ids = Object.keys(todayState).filter(id=>todayState[id].checked);
+  let co = []; try{ co = JSON.parse(localStorage.getItem(STORAGE_KEY_COUNTER_ORDER)||"[]"); }catch(e){}
+  return ids.sort((a,b)=>{
+    const ia=co.indexOf(a), ib=co.indexOf(b);
+    if(ia===-1 && ib===-1) return 0;
+    if(ia===-1) return 1; if(ib===-1) return -1; return ia-ib;
+  });
+}
+function _sigOf(ids){ return [...ids].sort().join("|"); }
+
+// 반환: 순서가 새로 정해졌으면 true
+function runAutoOrder(force){
+  const ids = getOrderedCheckedIds();
+  if(ids.length===0) return false;
+  const sig = _sigOf(ids);
+  const today = todayDateKey();
+  let meta = loadAutoMeta();
+  if(meta.date!==today) meta = {date:today,sig:"",ids:[],manual:false,info:{}};
+  if(!force && meta.sig===sig) return false;
+  const selIdx = {}; Object.keys(todayState).filter(id=>todayState[id].checked).forEach((id,i)=>selIdx[id]=i);
+  const prev = new Set(meta.ids||[]);
+  const info = {};
+  ids.forEach(id=>{ info[id] = (!force && prev.has(id) && meta.info && meta.info[id]) ? meta.info[id] : classifyById(id); });
+  const cmp = (a,b)=> (info[a].slot-info[b].slot) || (info[a].pri-info[b].pri) || (selIdx[a]-selIdx[b]);
+  let order;
+  if(!force && meta.manual && prev.size){
+    // 사용자가 직접 바꾼 순서는 유지, 새로 추가된 운동만 알맞은 위치에 끼워 넣기
+    order = ids.filter(id=>prev.has(id));
+    ids.filter(id=>!prev.has(id)).sort(cmp).forEach(id=>{
+      let pos = order.findIndex(o=>info[o].slot > info[id].slot);
+      if(pos<0) pos = order.length;
+      order.splice(pos,0,id);
+    });
+  } else {
+    order = [...ids].sort(cmp);
+    meta.manual = false;
+  }
+  try{ localStorage.setItem(STORAGE_KEY_COUNTER_ORDER, JSON.stringify(order)); }catch(e){}
+  meta.sig = sig; meta.ids = ids; meta.info = info; meta.date = today;
+  saveAutoMeta(meta);
+  return true;
+}
+
+function autoReasonHtml(id){
+  const meta = loadAutoMeta(); const inf = meta.info && meta.info[id];
+  if(!inf) return "";
+  const ko = currentLang==="ko";
+  const esc = x=>String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  let txt;
+  if(inf.ai) txt = "🤖 " + esc(inf.ai);
+  else if(inf.src==="user"){
+    const c = EX_CHOICES.find(c=>c.k===inf.code);
+    txt = "✍️ " + (ko ? "직접 지정: " : "Set by you: ") + esc(c ? (ko?c.ko:c.en) : inf.code);
+  } else if(inf.code==="unknown"){
+    txt = "❓ " + esc(ORDER_REASONS[currentLang].unknown) + (ko ? " — 눌러서 종류 지정" : " — tap to set type");
+  } else {
+    const key = (inf.code==="main" ? "main_bench" : inf.code);
+    txt = "💡 " + esc((ORDER_REASONS[currentLang]||ORDER_REASONS.ko)[key] || "");
+    if(inf.src==="tip") txt += ko ? " (설명 기준)" : " (from notes)";
+    if(inf.src==="similar") txt += ko ? ` (비슷한 운동 ‘${esc(inf.like)}’ 기준)` : ` (similar to “${esc(inf.like)}”)`;
+  }
+  return `<div class="orderReason" style="cursor:pointer;" onclick="pickExClass('${id}')" title="${ko?"눌러서 종류 직접 지정":"Tap to set type"}">${txt} <span style="opacity:.6;">✏️</span></div>`;
+}
+
+function renderAutoOrderBar(){
+  const list = document.getElementById("counterList");
+  let bar = document.getElementById("autoOrderBar");
+  if(!bar){ list.insertAdjacentHTML("beforebegin", `<div class="autoOrderBar" id="autoOrderBar"></div>`); bar = document.getElementById("autoOrderBar"); }
+  const ko = currentLang==="ko";
+  const hasKey = !!localStorage.getItem(STORAGE_KEY_AI_KEY);
+  const status = _aiBusy ? (ko?"🤖 AI 분석 중…":"🤖 AI analyzing…") : (hasKey ? (ko?"AI 모드":"AI mode") : (ko?"자동 분류 + 내 지정 학습 (무료·오프라인)":"Auto-classify + learns your picks (free/offline)"));
+  bar.innerHTML = `<button onclick="autoOrderNow()">🔄 ${ko?"자동 순서 정렬":"Auto-arrange order"}</button>`+
+    (SHOW_AI_BUTTON||hasKey ? `<button onclick="setAiKey()">🤖 ${ko?"AI 연결":"Connect AI"}</button>` : "")+`<span class="aoStatus" id="autoOrderStatus">${status}</span>`;
+}
+function autoOrderNow(){
+  runAutoOrder(true);
+  renderCounter();
+  showToast(currentLang==="ko" ? "순서를 다시 정렬했어요" : "Order re-arranged");
+  maybeAIOrder();
+}
+function setAiKey(){
+  const ko = currentLang==="ko";
+  const cur = localStorage.getItem(STORAGE_KEY_AI_KEY) ? (ko?"(현재 저장됨)":"(saved)") : "";
+  const v = prompt(ko
+    ? `Anthropic API 키를 입력하면 Claude AI가 운동 이름·설명(한국어/영어 혼합 OK)을 읽고 순서를 정해요. ${cur}\n키는 이 기기에만 저장되고 백업/Gist에는 포함되지 않아요.\n비우고 확인하면 연결 해제.`
+    : `Enter an Anthropic API key so Claude can read your exercise names/notes (Korean/English/mixed) and order them. ${cur}\nStored only on this device — never included in backups/Gist.\nLeave empty to disconnect.`);
+  if(v===null) return;
+  const key = v.trim();
+  if(key){ localStorage.setItem(STORAGE_KEY_AI_KEY, key); showToast(ko?"AI 연결됨":"AI connected"); maybeAIOrder(); }
+  else { localStorage.removeItem(STORAGE_KEY_AI_KEY); showToast(ko?"AI 연결 해제":"AI disconnected"); }
+  renderAutoOrderBar();
+}
+async function maybeAIOrder(){
+  const key = localStorage.getItem(STORAGE_KEY_AI_KEY);
+  if(!key || _aiBusy) return;
+  const meta0 = loadAutoMeta();
+  if(meta0.manual) return; // 수동으로 바꾼 순서는 AI가 덮어쓰지 않음 (🔄 버튼으로만 재정렬)
+  const ids = getOrderedCheckedIds();
+  if(ids.length<2) return;
+  const sig = _sigOf(ids);
+  const ko = currentLang==="ko";
+  const items = ids.map((id,i)=>{ const x=_exInfoText(id); return {n:i+1, name:x.name.slice(0,80), notes:x.tip.slice(0,200), category:x.cat}; });
+  const prompt = `You are a strength & conditioning coach. Order today's exercises for ONE gym session.
+The exercise names and notes were typed by the user and may be Korean, English, or a mix of both — interpret both languages.
+Principles: rehab/mobility/activation first; pre-exhaust moves only if the notes say so (then before the main lifts of that muscle); heavy multi-joint barbell lifts early (deadlift > squat > bench > overhead press > rows/pull-ups); then machine/cable/dumbbell compounds; then isolation; core/finishers last. Use the notes for context (injuries, intended purpose).
+Respond with JSON only, no prose: {"order":[{"n":<number>,"reason":"<max 45 chars, in ${ko?"Korean":"English"}>"}]}
+List every n exactly once. Refer to exercises only by n.
+
+${JSON.stringify(items)}`;
+  _aiBusy = true; renderAutoOrderBar();
+  try{
+    const res = await fetch("https://api.anthropic.com/v1/messages",{
+      method:"POST",
+      headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+      body: JSON.stringify({model:AI_ORDER_MODEL, max_tokens:1500, messages:[{role:"user",content:prompt}]})
+    });
+    if(!res.ok) throw new Error("HTTP "+res.status);
+    const data = await res.json();
+    const txt = (data.content||[]).map(c=>c.text||"").join("");
+    const m = txt.match(/\{[\s\S]*\}/); if(!m) throw new Error("no json");
+    const arr = (JSON.parse(m[0]).order)||[];
+    const seen = new Set(), order = [], reasons = {};
+    arr.forEach(o=>{ const id = ids[(+o.n)-1]; if(id && !seen.has(id)){ seen.add(id); order.push(id); reasons[id] = String(o.reason||"").slice(0,80); } });
+    if(order.length < ids.length*0.8) throw new Error("incomplete");
+    ids.forEach(id=>{ if(!seen.has(id)) order.push(id); });
+    const meta = loadAutoMeta();
+    if(_sigOf(getOrderedCheckedIds())!==sig || meta.manual) return; // 그 사이 상황이 바뀌면 적용 안 함
+    localStorage.setItem(STORAGE_KEY_COUNTER_ORDER, JSON.stringify(order));
+    ids.forEach(id=>{ if(meta.info[id] && reasons[id]) meta.info[id] = Object.assign({}, meta.info[id], {ai:reasons[id]}); });
+    saveAutoMeta(meta);
+    renderCounter();
+    showToast(ko?"🤖 AI가 순서를 정했어요":"🤖 AI arranged the order");
+  }catch(e){
+    showToast(ko?"AI 연결 실패 → 규칙 기반 순서 유지":"AI failed → keeping rule-based order");
+  }finally{
+    _aiBusy = false; renderAutoOrderBar();
+  }
+}
+
 function renderCounter(){
   const list = document.getElementById("counterList");
   const u = t();
@@ -2127,6 +2487,8 @@ function renderCounter(){
     list.innerHTML = `<div class="empty">${u.counterEmpty}</div>`;
     const oldHint = document.getElementById("counterTapHint");
     if(oldHint) oldHint.remove();
+    const oldBar = document.getElementById("autoOrderBar");
+    if(oldBar) oldBar.remove();
     updateProgress();
     return;
   }
@@ -2135,6 +2497,7 @@ function renderCounter(){
   } else {
     document.getElementById("counterTapHint").textContent = u.counterTapHint;
   }
+  renderAutoOrderBar();
   let prevSession = {};
   try{
     const _raw = JSON.parse(localStorage.getItem(STORAGE_KEY_EX_HISTORY) || "{}");
@@ -2184,6 +2547,7 @@ function renderCounter(){
           <button data-act="remove" title="${currentLang==="ko"?"목록에서 제거":"Remove"}">✕</button>
         </div>
       </div>
+      ${autoReasonHtml(id)}
       ${prevHtml}
       ${tipText ? `<div class="exTip">${linkifyText(tipText)}</div>` : ""}
       <div class="setRows">${rowsHtml}</div>
@@ -2318,6 +2682,7 @@ function renderCounter(){
           ids.splice(curPos-1,1);
           ids.splice(n-1,0,id);
           localStorage.setItem(STORAGE_KEY_COUNTER_ORDER, JSON.stringify(ids));
+          markManualOrder();
           renderCounter();
         };
         drop.appendChild(item);
@@ -2358,6 +2723,19 @@ function completeAllSets(){
 }
 
 /* ===================== 일지 ===================== */
+// ── kg ↔ lbs 동시 표기 (카운터에서 입력한 단위를 먼저, 환산값은 괄호) ───────────────
+const KG_PER_LB = 0.453592, LB_PER_KG = 2.20462;
+function _fmtN(n){ return String(Math.round(n*10)/10); }
+function dualWeight(w, unit){
+  const n = parseFloat(w);
+  if(isNaN(n)) return `${w}${unit}`;
+  return unit==="lbs" ? `${_fmtN(n)}lbs (${_fmtN(n*KG_PER_LB)}kg)` : `${_fmtN(n)}kg (${_fmtN(n*LB_PER_KG)}lbs)`;
+}
+function dualVolume(kgVal, firstUnit){
+  const kg = Math.round(kgVal).toLocaleString();
+  const lb = Math.round(kgVal*LB_PER_KG).toLocaleString();
+  return firstUnit==="lbs" ? `${lb}lbs (${kg}kg)` : `${kg}kg (${lb}lbs)`;
+}
 function generateJournal(){
   const u = t();
   const entries = Object.keys(todayState).filter(id=>todayState[id].checked);
@@ -2399,7 +2777,7 @@ function generateJournal(){
       s.done.forEach((d,i)=>{
         const reps = (s.reps && s.reps[i]!==undefined) ? s.reps[i] : "";
         const weightVal = (s.weights && s.weights[i]!==undefined && s.weights[i]!==null && String(s.weights[i]).trim()!=="") ? s.weights[i] : "";
-        const weightStr = weightVal!=="" ? ` ${weightVal}${s.unit||"kg"}` : "";
+        const weightStr = weightVal!=="" ? ` ${dualWeight(weightVal, s.unit||"kg")}` : "";
         const repsStr = reps!=="" ? `${reps}${u.repsUnit}` : "";
         const rirVal = (s.rir && s.rir[i] !== undefined && s.rir[i] !== null) ? s.rir[i] : null;
         let rirStr = "";
@@ -2426,14 +2804,15 @@ function generateJournal(){
   }
   // 볼륨 계산 및 추가
   try{
-    let totalVol = 0;
+    let totalKg = 0;
     const volLines = [];
     entries.forEach(id=>{
       const s = todayState[id];
       syncDoneLength(s);
       const doneIdxs = s.done.map((d,i)=>d?i:-1).filter(i=>i>=0);
       const idxs = doneIdxs.length > 0 ? doneIdxs : [...Array(s.sets).keys()];
-      let exVol = 0;
+      const unit = s.unit==="lbs" ? "lbs" : "kg";
+      let exVol = 0; // 운동 자신의 단위 기준
       idxs.forEach(i=>{
         const w = parseFloat((s.weights&&s.weights[i]) || 0) || 0;
         const r = parseInt((s.reps&&s.reps[i]) || 10) || 10;
@@ -2442,15 +2821,16 @@ function generateJournal(){
       if(exVol > 0){
         const ex = findExerciseById(s.cat, id);
         const nm = ex ? getDisplayName(ex) : s.name;
-        volLines.push(`  - ${nm}: ${Math.round(exVol).toLocaleString()}${s.unit||"kg"}`);
-        totalVol += exVol;
+        const exKg = unit==="lbs" ? exVol*0.453592 : exVol;
+        volLines.push(`  - ${nm}: ${dualVolume(exKg, unit)}`);
+        totalKg += exKg; // 단위를 kg로 통일해서 합산 (kg/lbs 혼용 시 오류 방지)
       }
     });
-    if(totalVol > 0){
+    if(totalKg > 0){
       lines.push("");
       lines.push(currentLang==="ko" ? "📊 볼륨 (무게 × 횟수)" : "📊 Volume (weight × reps)");
       volLines.forEach(l=>lines.push(l));
-      lines.push((currentLang==="ko" ? "  합계: " : "  Total: ") + Math.round(totalVol).toLocaleString() + (u.weightUnit||"kg"));
+      lines.push((currentLang==="ko" ? "  합계: " : "  Total: ") + dualVolume(totalKg, "kg"));
     }
   }catch(e){}
 
@@ -3375,7 +3755,11 @@ function switchTab(id){
   document.querySelectorAll(".tabpanel").forEach(p=>p.classList.remove("active"));
   document.getElementById(id).classList.add("active");
   document.querySelectorAll("nav.tabs button").forEach(b=>b.classList.toggle("active", b.dataset.tab===id));
-  if(id==="tab-counter"){ renderCounter(); hideSelectGuide(); }
+  if(id==="tab-counter"){
+    const arranged = runAutoOrder(false);
+    renderCounter(); hideSelectGuide();
+    if(arranged){ showToast(currentLang==="ko" ? "💡 운동 순서를 자동 배치했어요 (카드에서 이유 확인)" : "💡 Exercises auto-arranged (see reasons on cards)"); maybeAIOrder(); }
+  }
   if(id==="tab-journal"){ renderHistory(); renderCalendar(); initJournalDatePicker(); }
   if(id==="tab-running"){
     if(!document.getElementById("runDateInput").value) document.getElementById("runDateInput").value = todayDateKey();
@@ -3768,7 +4152,7 @@ const BACKUP_KEYS = [
   STORAGE_KEY_LANG, STORAGE_KEY_NOTE, STORAGE_KEY_TITLE, STORAGE_KEY_RUNS,
   STORAGE_KEY_TODAY, STORAGE_KEY_HISTORY, STORAGE_KEY_CUSTOM, STORAGE_KEY_OVERRIDES,
   STORAGE_KEY_DELETED, STORAGE_KEY_TODAY_DATE, STORAGE_KEY_WORKOUT_TIMER,
-  STORAGE_KEY_EX_HISTORY, STORAGE_KEY_BUILTIN_SNAPSHOT,
+  STORAGE_KEY_EX_HISTORY, STORAGE_KEY_BUILTIN_SNAPSHOT, STORAGE_KEY_EX_CLASS,
   STORAGE_KEY_VOLUME, STORAGE_KEY_CONDITION
 ];
 
@@ -4646,7 +5030,7 @@ function renderCondTracker(){
     }).join("") + vitalsHTML;
   }
 
-  // 14일 그래프
+  // 주/월/년 그래프
   document.getElementById("condTrackerGraph").innerHTML = "";
   renderConditionGraph("condTrackerGraph");
 
@@ -4813,80 +5197,132 @@ function showRIRPopup(rir, setIdx, st){
 // ── RIR 피드백 끝 ─────────────────────────────────────────────────────────
 
 // 그래프 공통 (svgId 지정 가능 — 오버레이/트래커 모달 양쪽 사용)
-function renderConditionGraph(svgId){
-  const svg = document.getElementById(svgId || "condOverlayGraph");
+let condGraphPeriod = "week"; // 트래커 그래프 기간: week | month | year
+function localDateKey(d){
+  return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+}
+function setCondGraphPeriod(p){
+  condGraphPeriod = p;
+  renderConditionGraph("condTrackerGraph");
+}
+function renderConditionGraph(svgId, periodArg){
+  svgId = svgId || "condOverlayGraph";
+  const svg = document.getElementById(svgId);
   if(!svg) return;
+  const ko = currentLang === "ko";
+  const isTracker = svgId === "condTrackerGraph";
+  const period = periodArg || (isTracker ? condGraphPeriod : "d14");
   const H = parseFloat(svg.getAttribute("height")) || 40;
-  const showDates = H >= 60; // 날짜 레이블: 충분한 높이일 때만
-  const days = [];
+  const showDates = H >= 60;
+  const todayKey = todayDateKey();
   const now = new Date();
-  for(let i=13;i>=0;i--){
-    const d = new Date(now); d.setDate(d.getDate()-i);
-    const k = d.toISOString().slice(0,10);
-    const entries = getCondEntries(k);
-    const val = entries.length > 0 ? entries[entries.length-1].val : 0; // 하루 마지막 기록 기준
-    days.push({key:k, val, dayOfWeek:d.getDay()});
+  const dayVal = (k)=>{ const e = getCondEntries(k); return e.length>0 ? (e[e.length-1].val||0) : 0; }; // 하루 마지막 기록 기준
+  const pts = [];      // {label, val, isNow, labeled}
+  const rawVals = [];  // 통계용: 기록이 있는 날의 값
+  if(period === "year"){
+    const map = (function(){ try{ return JSON.parse(localStorage.getItem(STORAGE_KEY_CONDITION)||"{}"); }catch(e){ return {}; } })();
+    const keys = Object.keys(map);
+    for(let i=11;i>=0;i--){
+      const d = new Date(now.getFullYear(), now.getMonth()-i, 1);
+      const pre = d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-";
+      const vals = keys.filter(k=>k.startsWith(pre)).map(dayVal).filter(v=>v>0);
+      vals.forEach(v=>rawVals.push(v));
+      const avg = vals.length ? vals.reduce((a,b)=>a+b,0)/vals.length : 0;
+      pts.push({label: ko ? (d.getMonth()+1)+"월" : ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getMonth()], val: avg, isNow: i===0, labeled: true});
+    }
+  } else {
+    const N = period==="week" ? 7 : period==="month" ? 30 : 14;
+    const step = period==="week" ? 1 : period==="month" ? 5 : 2;
+    for(let i=N-1;i>=0;i--){
+      const d = new Date(now); d.setDate(d.getDate()-i);
+      const k = localDateKey(d);
+      const v = dayVal(k);
+      if(v>0) rawVals.push(v);
+      const idx = N-1-i;
+      pts.push({label: k===todayKey ? t().todayLabel : (d.getMonth()+1)+"/"+d.getDate(), val: v, isNow: k===todayKey,
+                labeled: k===todayKey || idx===0 || (period==="month" ? (N-1-idx)%step===0 && (N-1-idx)>=3 : idx%step===0)});
+    }
   }
-  const hasAny = days.some(d=>d.val>0);
-  if(!hasAny){ svg.innerHTML=""; return; }
-  const W = svg.getBoundingClientRect().width || 280;
-  const padL=6, padR=6, padT=6;
-  const padB = showDates ? 22 : 5;
-  const n = days.length;
-  const xOf = i => padL + (i/(n-1)) * (W-padL-padR);
-  const yOf = v => H - padB - (v/5) * (H-padT-padB);
 
-  // 가이드라인 (수평 미세 점선 — 눈금 역할)
+  // 트래커 그래프: 제목 · 기간 버튼 · 통계 갱신
+  if(isTracker){
+    const titles = {
+      week:  ko ? "최근 7일 컨디션" : "Last 7 days",
+      month: ko ? "최근 30일 컨디션" : "Last 30 days",
+      year:  ko ? "최근 12개월 컨디션 (월 평균)" : "Last 12 months (monthly average)"
+    };
+    const tEl = document.getElementById("condTrackerGraphTitleEl"); if(tEl) tEl.textContent = titles[period];
+    const lbl = {week: ko?"주":"Week", month: ko?"월":"Month", year: ko?"년":"Year"};
+    ["week","month","year"].forEach(p=>{
+      const b = document.getElementById("condPeriod"+p.charAt(0).toUpperCase()+p.slice(1));
+      if(b){ b.textContent = lbl[p]; b.classList.toggle("active", p===period); }
+    });
+    const st = document.getElementById("condGraphStats");
+    if(st){
+      if(rawVals.length){
+        const avg = (rawVals.reduce((a,b)=>a+b,0)/rawVals.length).toFixed(1);
+        st.textContent = ko ? `평균 ${avg} / 5  ·  기록한 날 ${rawVals.length}일` : `Average ${avg} / 5  ·  ${rawVals.length} day(s) logged`;
+      } else {
+        st.textContent = ko ? "이 기간에 기록이 없어요" : "No records in this period";
+      }
+    }
+  }
+
+  const hasAny = pts.some(p=>p.val>0);
+  const W = svg.getBoundingClientRect().width || 280;
+  if(!hasAny){
+    svg.innerHTML = isTracker ? `<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="11" fill="var(--muted)">${ko?"기록 없음":"No data"}</text>` : "";
+    return;
+  }
+  const padL = isTracker ? 24 : 6, padR = isTracker ? 14 : 8, padT = isTracker ? 14 : 6;
+  const padB = showDates ? 22 : 5;
+  const n = pts.length;
+  const xOf = i => padL + (i/(n-1)) * (W-padL-padR);
+  const yOf = v => H - padB - ((v-0.5)/4.5) * (H-padT-padB) ; // 1~5 → 아래~위
+  const col = v => v>=4 ? "#4ade80" : v>=3 ? "#f59e0b" : "#ef4444";
+
   let guidelines = "";
   for(let lv=1;lv<=5;lv++){
     const gy = yOf(lv);
     guidelines += `<line x1="${padL}" y1="${gy}" x2="${W-padR}" y2="${gy}" stroke="var(--border)" stroke-width="0.5" stroke-dasharray="2,3" opacity=".5"/>`;
+    if(isTracker) guidelines += `<text x="${padL-4}" y="${gy+3}" text-anchor="end" font-size="8" fill="var(--muted)">${lv}</text>`;
   }
 
   let pathD = "";
-  days.forEach((d,i)=>{
-    if(d.val===0) return;
-    const x=xOf(i), y=yOf(d.val);
-    if(!pathD) pathD=`M${x},${y}`; else pathD+=` L${x},${y}`;
+  pts.forEach((p,i)=>{
+    if(p.val===0) return;
+    const x=xOf(i), y=yOf(p.val);
+    pathD += (pathD ? " L" : "M") + `${x},${y}`;
   });
 
-  // 점 + 이모지 레이블
-  const COND_EMJ = {1:"😫",2:"😞",3:"😐",4:"😊",5:"💪"};
+  const r = period==="month" ? 2.6 : 3.8;
   let dots = "";
-  days.forEach((d,i)=>{
-    if(d.val===0) return;
-    const cx=xOf(i), cy=yOf(d.val);
-    dots += `<circle cx="${cx}" cy="${cy}" r="3.5" fill="var(--accent)" opacity=".9"/>`;
+  pts.forEach((p,i)=>{
+    if(p.val===0) return;
+    const cx=xOf(i), cy=yOf(p.val);
+    dots += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${isTracker ? col(p.val) : "var(--accent)"}" opacity=".95"/>`;
+    // 값 숫자: 주(7점)·년(12점)에서만 — 월(30점)은 복잡해서 생략
+    if(isTracker && period!=="month"){
+      const txt = period==="year" ? p.val.toFixed(1) : String(p.val);
+      dots += `<text x="${cx}" y="${cy-7}" text-anchor="middle" font-size="9" fill="var(--text)" font-weight="600">${txt}</text>`;
+    }
+    if(p.isNow) dots += `<circle cx="${cx}" cy="${cy}" r="${r+2.5}" fill="none" stroke="var(--accent)" stroke-width="1.6"/>`;
   });
-  const todayIdx = days.findIndex(d=>d.key===todayDateKey());
-  if(todayIdx>=0 && days[todayIdx].val>0){
-    const tx=xOf(todayIdx), ty=yOf(days[todayIdx].val);
-    dots += `<circle cx="${tx}" cy="${ty}" r="5.5" fill="none" stroke="var(--accent)" stroke-width="2"/>`;
-  }
 
-  // 날짜 레이블 (X축)
   let dateLabels = "";
   if(showDates){
-    // 매 2일마다 표시 + 첫날/오늘은 항상 표시
-    days.forEach((d,i)=>{
-      const isToday = d.key === todayDateKey();
-      const show = isToday || i===0 || (i % 2 === 0);
-      if(!show) return;
-      const parts = d.key.split('-');
-      const mon = parseInt(parts[1]);
-      const day = parseInt(parts[2]);
-      const label = isToday ? t().todayLabel : `${mon}/${day}`;
+    pts.forEach((p,i)=>{
+      if(!p.labeled) return;
       const x = xOf(i);
-      // 세로 구분선 (today만)
-      if(isToday){
+      if(p.isNow && period!=="year"){
         dateLabels += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H-padB}" stroke="var(--accent)" stroke-width="0.8" stroke-dasharray="3,3" opacity=".35"/>`;
       }
-      dateLabels += `<text x="${x}" y="${H-5}" text-anchor="middle" font-size="9" fill="${isToday ? 'var(--accent)' : 'var(--muted)'}" font-weight="${isToday ? '700' : '400'}">${label}</text>`;
+      dateLabels += `<text x="${x}" y="${H-5}" text-anchor="${i===n-1 && p.label.length>3 ? 'end' : 'middle'}" font-size="${period==="year"?8.5:9}" fill="${p.isNow ? 'var(--accent)' : 'var(--muted)'}" font-weight="${p.isNow ? '700' : '400'}">${p.label}</text>`;
     });
   }
 
   svg.innerHTML = guidelines +
-    `<path d="${pathD}" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>` +
+    `<path d="${pathD}" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>` +
     dots + dateLabels;
 }
 
