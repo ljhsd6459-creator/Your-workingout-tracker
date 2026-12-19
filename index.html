@@ -151,6 +151,15 @@
   .rirPopClose{position:absolute;top:9px;right:12px;font-size:18px;color:var(--muted);cursor:pointer;background:none;border:none;line-height:1;padding:0;}
   .rirPopProgress{height:3px;border-radius:2px;background:var(--border);margin-top:10px;overflow:hidden;}
   .rirPopProgressBar{height:100%;background:var(--accent);border-radius:2px;transition:width linear;}
+  .cardioBox{display:flex; flex-direction:column; gap:8px; margin:6px 0 8px;}
+  .cardioRow{display:flex; align-items:center; gap:8px;}
+  .cardioRow label{flex:0 0 92px; font-size:13px; font-weight:600; color:var(--text);}
+  .cardioRow input{flex:1; min-width:0; padding:9px 10px; border-radius:8px; border:1px solid var(--border); background:var(--card2); color:var(--text); font-size:15px; font-weight:600;}
+  .cardioNowBtn{padding:9px 12px; border-radius:8px; border:1px solid var(--border); background:var(--card2); color:var(--text); font-size:13px; font-weight:600; cursor:pointer;}
+  .cardioDoneBtn{padding:11px; border-radius:10px; border:1px solid var(--border); background:var(--card2); color:var(--text); font-size:14px; font-weight:700; cursor:pointer;}
+  .cardioDoneBtn.done{background:var(--accent); color:#06201e; border-color:var(--accent);}
+  .cardioToggleRow{margin:2px 0 6px;}
+  .cardioToggleBtn{background:none; border:none; color:var(--muted); font-size:11.5px; text-decoration:underline; cursor:pointer; padding:2px 0;}
   .autoOrderBar{display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:10px;}
   .autoOrderBar button{padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--card2); color:var(--text); font-size:12.5px; font-weight:600; cursor:pointer;}
   .autoOrderBar .aoStatus{font-size:11.5px; color:var(--muted);}
@@ -1514,6 +1523,60 @@ const GIST_ID_KEY     = "wt_gist_id_v1";
 const GIST_SYNC_KEY   = "wt_gist_sync_v1"; // 마지막 성공 sync timestamp
 const STORAGE_KEY_BUILTIN_SNAPSHOT = "wt_builtin_snapshot_v1"; // 내장 운동 스냅샷 (export 복원용)
 const STORAGE_KEY_COUNTER_ORDER = "wt_counter_order_v1"; // 카운터 탭 운동 순서
+const STORAGE_KEY_CARDIO_MODE = "wt_cardio_mode_v1";   // {운동id: true|false} — 유산소 기록 모드 수동 지정
+// 이름에 이런 말이 들어간 "내가 새로 등록한" 운동은 자동으로 유산소 모드(분·레벨·시간)가 돼요
+const CARDIO_RE = /스텝밀|스탭밀|스텝퍼|스탭퍼|천국의계단|계단오르|stepmill|stairmaster|stairclimber|stepper|러닝머신|트레드밀|treadmill|사이클|싸이클|자전거|에어바이크|bike|cycling|spinning|로잉머신|로잉|rowingmachine|rower|ergometer|concept2|일립티컬|elliptical|크로스트레이너|걷기|워킹|walking|조깅|jogging|달리기|러닝|줄넘기|jumprope|수영|swim|스키에르그|skierg|유산소|cardio/;
+function loadCardioMap(){ try{ const m=JSON.parse(localStorage.getItem(STORAGE_KEY_CARDIO_MODE)||"{}"); return (m&&typeof m==="object")?m:{}; }catch(e){ return {}; } }
+function isCardio(id){
+  if(!id) return false;
+  const m = loadCardioMap();
+  if(m[id]===true) return true;
+  if(m[id]===false) return false;
+  const st = (typeof todayState!=="undefined") ? todayState[id] : null;
+  const ex = st ? findExerciseById(st.cat, id) : null;
+  if(!ex || !ex.custom) return false; // 기본 제공 운동은 건드리지 않음 (카드의 전환 버튼으로 수동 지정은 가능)
+  return CARDIO_RE.test(_norm(ex.name));
+}
+function cardioOf(st){
+  if(!st) return false;
+  let id = st.id;
+  if(!id){ id = Object.keys(todayState).find(k=>todayState[k]===st); }
+  return isCardio(id);
+}
+function nowHHMM(){ const d=new Date(); return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"); }
+function cardioParts(o){ // o: {mins, level, time}
+  const ko = currentLang==="ko";
+  const parts=[];
+  if(o.mins!==undefined && o.mins!==null && String(o.mins).trim()!=="") parts.push(ko ? `${o.mins}분` : `${o.mins} min`);
+  if(o.level!==undefined && o.level!==null && String(o.level).trim()!=="") parts.push(ko ? `레벨 ${o.level}` : `Level ${o.level}`);
+  if(o.time) parts.push(ko ? `시간 ${o.time}` : `at ${o.time}`);
+  return parts;
+}
+function cardioJournalLine(s){
+  const parts = cardioParts(s);
+  const ko = currentLang==="ko";
+  return `  ${parts.length ? parts.join(" · ") : (ko?"(기록 없음)":"(no record)")} ${(s.done&&s.done[0]) ? "✅" : "⬜"}`;
+}
+function buildCardioHtml(st){
+  const ko = currentLang==="ko";
+  const v = x => (x===undefined||x===null) ? "" : String(x).replace(/"/g,"&quot;");
+  const d = !!(st.done && st.done[0]);
+  return `<div class="cardioBox">
+    <div class="cardioRow"><label>⏱ ${ko?"시간(분)":"Minutes"}</label><input type="number" inputmode="decimal" step="1" min="0" class="cardioMins" placeholder="mins" value="${v(st.mins)}"></div>
+    <div class="cardioRow"><label>📶 ${ko?"레벨":"Level"}</label><input type="number" inputmode="decimal" step="1" min="0" class="cardioLevel" placeholder="level" value="${v(st.level)}"></div>
+    <div class="cardioRow"><label>🕐 ${ko?"운동 시각":"Time"}</label><input type="time" class="cardioTime" value="${v(st.time)}"><button class="cardioNowBtn" data-act="cardioNow">${ko?"지금":"Now"}</button></div>
+    <button class="cardioDoneBtn ${d?"done":""}" data-act="cardioDone">${d ? (ko?"✅ 완료":"✅ Done") : (ko?"⬜ 완료로 표시":"⬜ Mark done")}</button>
+  </div>`;
+}
+function buildCardioPrev(p){
+  if(!p || !p.cardio) return "";
+  const parts = cardioParts(p);
+  if(!parts.length) return "";
+  const ko = currentLang==="ko";
+  let ds = p.journalDate || p.date || "";
+  try{ const d=new Date(ds+"T00:00:00"); ds = ko ? `${d.getMonth()+1}월 ${d.getDate()}일` : d.toLocaleDateString("en-US",{month:"short",day:"numeric"}); }catch(e){}
+  return `<div class="prevSessionHint">${ko?"지난번":"Last"} (${ds}): ${parts.join(" · ")}</div>`;
+}
 const STORAGE_KEY_SPRINT   = "wt_sprint_v1";   // HIIT 스프린트 세션 기록
 const STORAGE_KEY_RECOVERY = "wt_recovery_v1"; // 회복 루틴 (냉수샤워, 사우나)
 
@@ -1936,7 +1999,7 @@ function renderExerciseList(){
     if(!todayState[id].weights) todayState[id].weights = Array.from({length:todayState[id].sets}, ()=> todayState[id].weight || "");
     if(!todayState[id].rir) todayState[id].rir = Array.from({length:todayState[id].sets}, ()=>null);
     const st = todayState[id];
-    st.name = ex.name;
+    st.name = ex.name; st.id = id;
     const tipText = getDisplayTip(ex);
     const catLabel = q ? `<span style="font-size:10px;color:var(--muted);margin-left:4px;">[${getDisplayCat(cat)}]</span>` : "";
     const row = document.createElement("div");
@@ -1946,8 +2009,9 @@ function renderExerciseList(){
       <div class="nameWrap">
         <div class="name">${getDisplayName(ex)}${catLabel}</div>
         ${tipText ? `<div class="exTip">${linkifyText(tipText)}</div>` : ""}
+        ${isCardio(id) ? `<div class="exTip" style="color:var(--accent);">⏱ ${currentLang==="ko"?"유산소 기록 (분 · 레벨 · 시간)":"Cardio log (min · level · time)"}</div>` : ""}
       </div>
-      <div class="setstep">
+      <div class="setstep" ${isCardio(id) ? 'style="display:none"' : ""}>
         <button data-act="dec">−</button>
         <span>${st.sets} ${u.sets}</span>
         <button data-act="inc">+</button>
@@ -1969,6 +2033,7 @@ function renderExerciseList(){
 }
 
 function syncDoneLength(st){
+  if(cardioOf(st)) st.sets = 1; // 유산소 모드: 세트 개념 없이 1회 기록
   const d = st.done || [];
   while(d.length < st.sets) d.push(false);
   while(d.length > st.sets) d.pop();
@@ -2032,6 +2097,15 @@ function addCustomExercise(){
 
 /* ===================== 카운터 ===================== */
 function autoSaveExHistory(id, st){
+    if(isCardio(id)){
+      try{
+        if(!(st.done && st.done[0])) return;
+        const exHist = JSON.parse(localStorage.getItem('wt_exHistory_v1')||'{}');
+        exHist[id] = { date:todayDateKey(), sets:1, reps:[], weights:[], unit:'', volume:0, note:st.note||'', cardio:true, mins:st.mins||'', level:st.level||'', time:st.time||'' };
+        localStorage.setItem('wt_exHistory_v1', JSON.stringify(exHist));
+      }catch(e){}
+      return;
+    }
     try {
       const allSets = st.done ? st.done.length : (st.reps ? st.reps.length : 0);
       if(!allSets) return;
@@ -2048,7 +2122,7 @@ function autoSaveExHistory(id, st){
     } catch(e){}
   }
   function buildPrevHint(p, id){
-  if(!p) return "";
+  if(!p || p.cardio) return "";
   const isKo = currentLang === "ko";
 
   // 날짜를 읽기 좋게 변환 (예: Jun 30 / 6월 30일)
@@ -2162,6 +2236,7 @@ function classifyExercise(name, tip, cat){
   const n = _norm(name), tp = _norm(tip);
   const R = (code, slot, pri, src)=>({code, slot, pri, src: src||"name"});
   if(OX.rehab.test(n)) return R("rehab",0,0);
+  if(CARDIO_RE.test(n)) return R("cardio",5,95);
   if(OX.core.test(n)) return R("core",5,90);
   if(OX.hinge2.test(n)) return R("hinge",3,28);
   if(OX.dead.test(n)) return R("main_dead",2,10);
@@ -2196,6 +2271,7 @@ const ORDER_REASONS = {
     comp:"머신·케이블·덤벨 복합 운동 → 메인 리프트 다음에 안정적으로 볼륨 확보",
     iso:"단관절 고립 운동 → 복합 운동 후 타겟 근육 마무리",
     core:"코어·복근 → 메인 운동 전 소모를 막기 위해 마지막",
+    cardio:"유산소 → 근력 운동으로 힘을 쓴 뒤 마무리 (워밍업으로 하려면 ✏️에서 ‘준비·재활’ 지정)",
     cond:"컨디셔닝 운동(내용 불명확) → 준비 단계로 앞쪽에 배치",
     unknown:"이름·설명만으론 분류가 불명확 → 보조 운동으로 보고 중반 배치"
   },
@@ -2212,6 +2288,7 @@ const ORDER_REASONS = {
     comp:"Machine/cable/dumbbell compound → after main lifts to build volume safely",
     iso:"Single-joint isolation → finish the target muscle after compounds",
     core:"Core/abs → last, so it doesn't pre-fatigue the main lifts",
+    cardio:"Cardio → after lifting (set it to ‘Warm-up’ with ✏️ if you do it first)",
     cond:"Conditioning item (unclear) → placed early as prep",
     unknown:"Can't classify from name/notes → treated as accessory, mid-session"
   }
@@ -2513,10 +2590,11 @@ function renderCounter(){
     const ex = findExerciseById(st.cat, id);
     const displayName = ex ? getDisplayName(ex) : st.name;
     const tipText = ex ? getDisplayTip(ex) : "";
-    const prevHtml = buildPrevHint(prevSession[id], id);
+    const cardio = isCardio(id);
+    const prevHtml = cardio ? buildCardioPrev(prevSession[id]) : buildPrevHint(prevSession[id], id);
     const card = document.createElement("div");
     card.className = "counter-card";
-    const rowsHtml = st.done.map((d,i)=>{
+    const rowsHtml = cardio ? buildCardioHtml(st) : st.done.map((d,i)=>{
       const reps = st.reps[i];
       const weightVal = (st.weights[i]!==undefined && st.weights[i]!==null) ? st.weights[i] : "";
       const rirVal = (st.rir && st.rir[i] !== undefined) ? st.rir[i] : null;
@@ -2551,7 +2629,7 @@ function renderCounter(){
       ${prevHtml}
       ${tipText ? `<div class="exTip">${linkifyText(tipText)}</div>` : ""}
       <div class="setRows">${rowsHtml}</div>
-      <div class="unitRow">
+      <div class="unitRow" ${cardio ? 'style="display:none"' : ""}>
         <select class="unitSelect">
           <option value="kg" ${st.unit!=="lbs"?"selected":""}>kg</option>
           <option value="lbs" ${st.unit==="lbs"?"selected":""}>lbs</option>
@@ -2563,6 +2641,7 @@ function renderCounter(){
         <button class="cardRestBtn" data-act="rest2">${u.restTimer2}</button>
         <button class="cardRestBtn" data-act="rest3">${u.restTimer3}</button>
       </div>
+      <div class="cardioToggleRow"><button class="cardioToggleBtn" data-act="cardioToggle">${cardio ? (currentLang==="ko" ? "🏋️ 세트·무게 기록으로 전환" : "🏋️ Switch to sets & weight") : (currentLang==="ko" ? "⏱ 유산소(분·레벨·시간) 기록으로 전환" : "⏱ Switch to cardio (min·level·time)")}</button></div>
       <div class="exMemoWrap">
         <button class="exMemoToggle${st.note ? ' hasNote' : ''}" data-act="memoToggle">📝 ${st.note ? (currentLang==="ko" ? "메모 보기" : "View note") : (currentLang==="ko" ? "메모 추가" : "Add note")}</button>
         <textarea class="exMemoArea${st.note ? ' open' : ''}" data-act="memoArea" placeholder="${currentLang==="ko" ? "이 운동에 대한 메모..." : "Note for this exercise..."}">${(st.note||'').replace(/</g,"&lt;").replace(/>/g,"&gt;")}</textarea>
@@ -2637,6 +2716,25 @@ function renderCounter(){
     card.querySelector('[data-act="remove"]').onclick = ()=>{
       st.checked = false; saveToday(); renderCounter(); renderExerciseList();
     };
+    card.querySelector('[data-act="cardioToggle"]').onclick = ()=>{
+      const m = loadCardioMap(); m[id] = !cardio;
+      if(cardio) st.sets = Math.max(st.sets, 3); // 유산소 → 세트 모드로 돌아갈 때 기본 3세트
+      try{ localStorage.setItem(STORAGE_KEY_CARDIO_MODE, JSON.stringify(m)); }catch(e){}
+      syncDoneLength(st); saveToday(); renderCounter(); renderExerciseList();
+    };
+    if(cardio){
+      const q = sel => card.querySelector(sel);
+      const persist = ()=>{ saveToday(); if(st.done[0]) autoSaveExHistory(id, st); };
+      q(".cardioMins").oninput  = e=>{ st.mins  = e.target.value; persist(); };
+      q(".cardioLevel").oninput = e=>{ st.level = e.target.value; persist(); };
+      q(".cardioTime").oninput  = e=>{ st.time  = e.target.value; persist(); };
+      q('[data-act="cardioNow"]').onclick  = ()=>{ st.time = nowHHMM(); persist(); renderCounter(); };
+      q('[data-act="cardioDone"]').onclick = ()=>{
+        st.done[0] = !st.done[0];
+        if(st.done[0] && !st.time) st.time = nowHHMM();
+        saveToday(); autoSaveExHistory(id, st); renderCounter();
+      };
+    }
     card.querySelector(".unitSelect").onchange = (e)=>{
       st.unit = e.target.value; saveToday(); renderCounter();
     };
@@ -2774,7 +2872,7 @@ function generateJournal(){
       const ex = findExerciseById(cat, id);
       const displayName = ex ? getDisplayName(ex) : s.name;
       lines.push(`- ${displayName}`);
-      s.done.forEach((d,i)=>{
+      if(isCardio(id)) lines.push(cardioJournalLine(s)); else s.done.forEach((d,i)=>{
         const reps = (s.reps && s.reps[i]!==undefined) ? s.reps[i] : "";
         const weightVal = (s.weights && s.weights[i]!==undefined && s.weights[i]!==null && String(s.weights[i]).trim()!=="") ? s.weights[i] : "";
         const weightStr = weightVal!=="" ? ` ${dualWeight(weightVal, s.unit||"kg")}` : "";
@@ -2795,6 +2893,11 @@ function generateJournal(){
     lines.push("");
   });
   lines.push(u.journalTotal(doneSets, totalSets, totalSets? Math.round(doneSets/totalSets*100):0));
+  try{
+    let cardioMin = 0, cardioN = 0;
+    entries.forEach(id=>{ const s=todayState[id]; if(isCardio(id)){ const m=parseFloat(s.mins); if(!isNaN(m) && m>0){ cardioMin+=m; cardioN++; } } });
+    if(cardioN>0) lines.push(currentLang==="ko" ? `🏃 유산소 합계: ${Math.round(cardioMin*10)/10}분` : `🏃 Cardio total: ${Math.round(cardioMin*10)/10} min`);
+  }catch(e){}
   const elapsedMs = currentWorkoutElapsedMs();
   if(elapsedMs > 0){
     const totalSec = Math.floor(elapsedMs/1000);
@@ -2895,6 +2998,12 @@ function saveJournalToHistory(){
     try{ exHistory = JSON.parse(localStorage.getItem(STORAGE_KEY_EX_HISTORY) || "{}"); }catch(e){}
     Object.keys(todayRaw).forEach(id=>{
       const s = todayRaw[id];
+      if(s && s.checked && isCardio(id)){
+        if(!(String(s.mins||'').trim() || String(s.level||'').trim() || s.time)) return; // 아무 기록 없으면 지난번 기록을 덮어쓰지 않음
+        exHistory[id] = { date: todayDateKey(), journalDate: getJournalDate(), sets:1, reps:[], weights:[], unit:"", note:s.note||"",
+                          cardio:true, mins:s.mins||"", level:s.level||"", time:s.time||"" };
+        return;
+      }
       if(s && s.checked && s.sets > 0){
         const doneIdxs = (s.done || []).map((d,i)=>d?i:-1).filter(i=>i>=0);
         const idxs = doneIdxs.length > 0 ? doneIdxs : [...Array(s.sets).keys()];
@@ -2916,6 +3025,12 @@ function saveJournalToHistory(){
       const byExercise = {};
       Object.keys(todayRaw).forEach(id=>{
         const s = todayRaw[id];
+        if(s && s.checked && isCardio(id)){
+          if(!(String(s.mins||'').trim() || String(s.level||'').trim() || s.time)) return;
+          byExercise[id] = { name:s.name, sets:1, volume:0, reps:[], weights:[], unit:"", note:s.note||"",
+                             cardio:true, mins:s.mins||"", level:s.level||"", time:s.time||"", done:!!(s.done&&s.done[0]) };
+          return;
+        }
         if(s && s.checked && s.sets > 0){
           const doneIdxs = (s.done||[]).map((d,i)=>d?i:-1).filter(i=>i>=0);
           const idxs = doneIdxs.length>0 ? doneIdxs : [...Array(s.sets).keys()];
@@ -4152,7 +4267,7 @@ const BACKUP_KEYS = [
   STORAGE_KEY_LANG, STORAGE_KEY_NOTE, STORAGE_KEY_TITLE, STORAGE_KEY_RUNS,
   STORAGE_KEY_TODAY, STORAGE_KEY_HISTORY, STORAGE_KEY_CUSTOM, STORAGE_KEY_OVERRIDES,
   STORAGE_KEY_DELETED, STORAGE_KEY_TODAY_DATE, STORAGE_KEY_WORKOUT_TIMER,
-  STORAGE_KEY_EX_HISTORY, STORAGE_KEY_BUILTIN_SNAPSHOT, STORAGE_KEY_EX_CLASS,
+  STORAGE_KEY_EX_HISTORY, STORAGE_KEY_BUILTIN_SNAPSHOT, STORAGE_KEY_EX_CLASS, STORAGE_KEY_CARDIO_MODE,
   STORAGE_KEY_VOLUME, STORAGE_KEY_CONDITION
 ];
 
